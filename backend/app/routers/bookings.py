@@ -58,7 +58,7 @@ def reserve_tickets(
             detail=f"Selected {len(selected_seats)} seats, but requested {booking_in.tickets} tickets.",
         )
 
-    # 1. Atomic SQL Update for seats capacity decrement
+    # 1. Atomic SQL update for seat capacity
     stmt = (
         update(Event)
         .where(Event.id == event_id, Event.available_seats >= booking_in.tickets)
@@ -75,11 +75,12 @@ def reserve_tickets(
     total_price = event.ticket_price * booking_in.tickets
     seat_str = ",".join(selected_seats) if selected_seats else None
 
-    # 2. Create Booking record
+    # 2. Create booking record
     new_booking = Booking(
         user_id=current_user.id,
         event_id=event.id,
         tickets=booking_in.tickets,
+        quantity=booking_in.tickets,
         seat_numbers=seat_str,
         total_price=total_price,
         status="confirmed",
@@ -87,7 +88,7 @@ def reserve_tickets(
     db.add(new_booking)
     db.flush()
 
-    # 3. Race-Safe Seat Reservations via Unique Constraint Table
+    # 3. Race-safe seat reservations via unique constraint
     if selected_seats:
         try:
             for s in selected_seats:
@@ -137,6 +138,50 @@ def get_user_bookings(
     )
 
 
+@router.get("/admin/bookings")
+def get_all_bookings_admin(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    if current_user.role != "admin":
+        raise HTTPException(status_code=403, detail="Admin access required.")
+
+    bookings = db.query(Booking).order_by(Booking.created_at.desc()).all()
+    result = []
+    for b in bookings:
+        name = b.user.full_name if b.user else None
+        email = b.user.email if b.user else None
+        title = b.event.title if b.event else None
+        result.append(
+            {
+                "id": b.id,
+                "booking_id": b.id,
+                "user_id": b.user_id,
+                "event_id": b.event_id,
+                "tickets": b.tickets,
+                "quantity": b.tickets,
+                "seat_numbers": b.seat_numbers,
+                "total_price": b.total_price,
+                "status": b.status,
+                "created_at": b.created_at,
+                # customer fields (several common names)
+                "customer_name": name,
+                "user_name": name,
+                "full_name": name,
+                "email": email,
+                "user_email": email,
+                "customer_email": email,
+                # event fields
+                "event_title": title,
+                "event_name": title,
+                "title": title,
+                "event": {"id": b.event_id, "title": title},
+                "user": {"id": b.user_id, "full_name": name, "email": email},
+            }
+        )
+    return result
+
+
 @router.post("/bookings/{booking_id}/cancel", response_model=BookingResponse)
 def cancel_booking(
     booking_id: int,
@@ -174,10 +219,10 @@ def cancel_booking(
             status_code=400, detail="Booking is already cancelled."
         )
 
-    # Free reserved seat labels from database table
+    # Free reserved seats
     db.query(BookedSeat).filter(BookedSeat.booking_id == booking_id).delete()
 
-    # Restore seats to event capacity
+    # Restore capacity
     if event:
         db.execute(
             update(Event)
